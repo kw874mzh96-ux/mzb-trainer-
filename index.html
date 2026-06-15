@@ -134,11 +134,11 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
     <h2>Modus</h2>
     <div class="mode-toggle">
       <div class="mode-btn active" id="btn-learn" onclick="setMode('learn')">
-        <div class="mode-name">📖 Lernmodus</div>
+        <div class="mode-name">Lernmodus</div>
         <div class="mode-desc">Sofortiges Feedback + Erklärung nach jeder Frage</div>
       </div>
       <div class="mode-btn" id="btn-exam" onclick="setMode('exam')">
-        <div class="mode-name">🎓 Prüfungsmodus</div>
+        <div class="mode-name">Prüfungsmodus</div>
         <div class="mode-desc">Kein Feedback bis zum Ende — wie im Rigorosum</div>
       </div>
     </div>
@@ -182,7 +182,7 @@ body{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;backgrou
         <p id="explanation-text"></p>
       </div>
       <div class="tip-card" id="tip-card">
-        <strong>💡 Tipp:</strong> <span id="tip-text"></span>
+        <strong> Tipp:</strong> <span id="tip-text"></span>
       </div>
       <div class="action-row">
         <button class="btn-action btn-tip" id="tip-btn" onclick="showTip()">Tipp anzeigen</button>
@@ -957,7 +957,7 @@ function buildSetup() {
       div.querySelectorAll('.tk-item input').forEach(c => c.checked = cbAll2.checked);
     });
     label.appendChild(cbAll2);
-    label.appendChild(document.createTextNode(' ★ Eigene Fragen (' + state.customQuestions.length + ')'));
+    label.appendChild(document.createTextNode(' * Eigene Fragen (' + state.customQuestions.length + ')'));
     div.appendChild(label);
     const grid = document.createElement('div');
     grid.className = 'tk-grid';
@@ -1017,6 +1017,7 @@ function startQuiz() {
   state.idx = 0;
   state.answers = {};
   state.skipped = new Set();
+  state.optionOrder = {};
 
   showScreen('quiz');
   const badge = document.getElementById('mode-badge');
@@ -1041,7 +1042,7 @@ function renderQuestion() {
     tkTag.textContent = 'TK ' + q.tk + ' · ' + (TK_TITLES[q.tk] || '');
     tkTag.style.display = 'inline-block';
   } else {
-    tkTag.textContent = '★ Eigene Frage';
+    tkTag.textContent = '* Eigene Frage';
     tkTag.style.display = 'inline-block';
   }
 
@@ -1052,23 +1053,36 @@ function renderQuestion() {
   const letters = ['A', 'B', 'C', 'D'];
   const answered = state.answers[state.idx];
 
-  q.o.forEach((optText, i) => {
+  // Shuffle options (stable per question per session using seeded index)
+  if (!state.optionOrder) state.optionOrder = {};
+  if (!state.optionOrder[state.idx]) {
+    const order = q.o.map((_, i) => i);
+    for (let i = order.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [order[i], order[j]] = [order[j], order[i]];
+    }
+    state.optionOrder[state.idx] = order;
+  }
+  const order = state.optionOrder[state.idx];
+
+  order.forEach((origIdx, displayIdx) => {
+    const optText = q.o[origIdx];
     const div = document.createElement('div');
     div.className = 'option';
     if (answered !== undefined) {
       div.classList.add('disabled');
-      if (i === q.c) div.classList.add('correct');
-      else if (i === answered.chosen && i !== q.c) div.classList.add('wrong');
+      if (origIdx === q.c) div.classList.add('correct');
+      else if (answered.chosenOrig === origIdx && origIdx !== q.c) div.classList.add('wrong');
     }
     const letter = document.createElement('span');
     letter.className = 'option-letter';
-    letter.textContent = letters[i];
+    letter.textContent = letters[displayIdx];
     const text = document.createElement('span');
     text.textContent = optText;
     div.appendChild(letter);
     div.appendChild(text);
     if (answered === undefined) {
-      div.addEventListener('click', () => selectAnswer(i));
+      div.addEventListener('click', () => selectAnswer(origIdx));
     }
     optContainer.appendChild(div);
   });
@@ -1104,7 +1118,7 @@ function renderQuestion() {
 function selectAnswer(chosenIdx) {
   if (state.answers[state.idx] !== undefined) return;
   const q = state.session[state.idx];
-  state.answers[state.idx] = { chosen: chosenIdx, correct: q.c };
+  state.answers[state.idx] = { chosen: chosenIdx, chosenOrig: chosenIdx, correct: q.c };
   state.skipped.delete(state.idx);
   renderQuestion();
 }
@@ -1157,7 +1171,7 @@ function buildSidebar() {
   state.session.forEach((q, i) => {
     const div = document.createElement('div');
     div.className = 'sidebar-q';
-    const label = (q.tk ? 'TK' + q.tk : '★') + ' #' + (i + 1);
+    const label = (q.tk ? 'TK' + q.tk : '*') + ' #' + (i + 1);
     div.textContent = label;
     if (i === state.idx) div.classList.add('current');
     const ans = state.answers[i];
@@ -1185,7 +1199,7 @@ function showResults() {
   const circle = document.getElementById('score-circle');
   circle.style.borderColor = pct >= 75 ? '#16a34a' : pct >= 50 ? '#d97706' : '#dc2626';
 
-  document.getElementById('results-title').textContent = pct >= 75 ? 'Super gemacht! 🎯' : pct >= 50 ? 'Solide — noch Luft nach oben' : 'Weiter üben!';
+  document.getElementById('results-title').textContent = pct >= 75 ? 'Super gemacht! ' : pct >= 50 ? 'Solide — noch Luft nach oben' : 'Weiter üben!';
   document.getElementById('results-sub').textContent = correct + ' von ' + answered + ' Fragen richtig · ' + (total - answered) + ' übersprungen';
 
   // TK breakdown
@@ -1210,7 +1224,7 @@ function showResults() {
     row.className = 'tk-result-row';
     const num = document.createElement('span');
     num.className = 'tk-num';
-    num.textContent = tk === 'custom' ? '★' : 'TK ' + tk;
+    num.textContent = tk === 'custom' ? '*' : 'TK ' + tk;
     const name = document.createElement('span');
     name.className = 'tk-name';
     name.textContent = tk === 'custom' ? 'Eigene Fragen' : (TK_TITLES[tk] || '').substring(0, 45) + '…';
@@ -1322,10 +1336,10 @@ function refreshCustomList() {
     label.style.cssText = 'flex:1;font-size:.83rem;color:#374151';
     label.textContent = (q.tk ? 'TK'+q.tk+': ' : '') + q.q.substring(0,80) + '…';
     const editBtn = document.createElement('button');
-    editBtn.textContent = '✏️'; editBtn.style.cssText = 'border:none;background:none;cursor:pointer;font-size:1rem';
+    editBtn.textContent = '️'; editBtn.style.cssText = 'border:none;background:none;cursor:pointer;font-size:1rem';
     editBtn.addEventListener('click', () => openEditor(i));
     const delBtn = document.createElement('button');
-    delBtn.textContent = '🗑️'; delBtn.style.cssText = 'border:none;background:none;cursor:pointer;font-size:1rem';
+    delBtn.textContent = '️'; delBtn.style.cssText = 'border:none;background:none;cursor:pointer;font-size:1rem';
     delBtn.addEventListener('click', () => deleteQuestion(i));
     row.appendChild(label); row.appendChild(editBtn); row.appendChild(delBtn);
     list.appendChild(row);
@@ -1370,7 +1384,7 @@ refreshCustomList();
 
 <!-- CUSTOM QUESTIONS PANEL (fixed bottom-right) -->
 <div id="custom-panel" style="position:fixed;bottom:1.5rem;right:1.5rem;z-index:900">
-  <button onclick="toggleCustomPanel()" style="width:52px;height:52px;border-radius:50%;background:#0d7377;color:#fff;border:none;font-size:1.4rem;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.2)" title="Eigene Fragen">✏️</button>
+  <button onclick="toggleCustomPanel()" style="width:52px;height:52px;border-radius:50%;background:#0d7377;color:#fff;border:none;font-size:1.4rem;cursor:pointer;box-shadow:0 4px 16px rgba(0,0,0,.2)" title="Eigene Fragen">️</button>
 </div>
 <div id="custom-drawer" style="display:none;position:fixed;bottom:4.5rem;right:1.5rem;width:min(380px,calc(100vw - 3rem));background:#fff;border-radius:16px;box-shadow:0 8px 32px rgba(0,0,0,.18);padding:1.25rem;z-index:900;max-height:70vh;overflow-y:auto">
   <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:1rem">
