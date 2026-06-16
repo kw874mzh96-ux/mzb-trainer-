@@ -5,6 +5,7 @@
 
 const mongoose = require('mongoose');
 const { Schema } = mongoose;
+const { CHAPTERS, TK_TO_CHAPTER } = require('../scripts/tkTitles');
 
 // Progress Schema
 const progressSchema = new Schema({
@@ -21,7 +22,8 @@ const progressSchema = new Schema({
   },
   chapter: {
     type: String,
-    required: [true, 'Chapter is required']
+    required: [true, 'Chapter is required'],
+    enum: Object.keys(CHAPTERS)
   },
   // Total questions answered for this TK
   totalQuestions: {
@@ -102,6 +104,16 @@ const progressSchema = new Schema({
   toObject: { virtuals: true }
 });
 
+// Transform function to remove sensitive data from JSON output
+progressSchema.set('toJSON', {
+  virtuals: true,
+  versionKey: false,
+  transform: function(doc, ret) {
+    delete ret._id;
+    return ret;
+  }
+});
+
 // Virtual: Success rate
 progressSchema.virtual('successRate').get(function() {
   const total = this.correctAnswers + this.incorrectAnswers;
@@ -121,24 +133,35 @@ progressSchema.pre('save', function(next) {
     this.proficiency = Math.round((this.correctAnswers / total) * 100);
   }
   
-  // Update mastery level
-  if (this.proficiency >= 90) {
-    this.masteryLevel = 5;
-  } else if (this.proficiency >= 80) {
-    this.masteryLevel = 4;
-  } else if (this.proficiency >= 70) {
-    this.masteryLevel = 3;
-  } else if (this.proficiency >= 60) {
-    this.masteryLevel = 2;
-  } else if (this.proficiency >= 50) {
-    this.masteryLevel = 1;
+  // Update mastery level (only after minimum questions answered)
+  const MIN_QUESTIONS_FOR_MASTERY = 5;
+  if (this.totalQuestions >= MIN_QUESTIONS_FOR_MASTERY) {
+    if (this.proficiency >= 90) {
+      this.masteryLevel = 5;
+    } else if (this.proficiency >= 80) {
+      this.masteryLevel = 4;
+    } else if (this.proficiency >= 70) {
+      this.masteryLevel = 3;
+    } else if (this.proficiency >= 60) {
+      this.masteryLevel = 2;
+    } else if (this.proficiency >= 50) {
+      this.masteryLevel = 1;
+    } else {
+      this.masteryLevel = 0;
+    }
   } else {
+    // Not enough questions answered for mastery level
     this.masteryLevel = 0;
   }
   
   // Update average time per question
   if (this.totalQuestions > 0) {
     this.avgTimePerQuestion = Math.round(this.timeSpent / this.totalQuestions);
+  }
+  
+  // Ensure chapter is set based on TK
+  if (this.tk && !this.chapter) {
+    this.chapter = TK_TO_CHAPTER[this.tk] || 'I';
   }
   
   next();
@@ -183,14 +206,44 @@ progressSchema.methods.recordAnswer = function(questionId, isCorrect, timeSpent 
 };
 
 // Method: Update from session
-progressSchema.methods.updateFromSession = function(session) {
-  // This would be called after a session is completed
-  // to update progress based on session results
+progressSchema.methods.updateFromSession = async function(session) {
+  // This is called after a session is completed to update progress
+  // based on session results for this specific TK
   
-  // For now, we'll just increment sessions count
+  // Only update if this progress entry matches the session's TK
+  // (This method should be called for each TK in the session)
+  
   this.sessionsCount += 1;
   
+  // Update from session's tkStats if available
+  if (session.tkStats && session.tkStats.length > 0) {
+    const tkStat = session.tkStats.find(stat => stat.tk === this.tk);
+    if (tkStat) {
+      this.totalQuestions += tkStat.total;
+      this.correctAnswers += tkStat.correct;
+      this.incorrectAnswers += tkStat.total - tkStat.correct;
+      this.timeSpent += session.totalTimeSpent * (tkStat.total / session.answers.length);
+    }
+  }
+  
+  // Update last practiced date
+  this.lastPracticed = new Date();
+  
   return this.save();
+};
+
+// Method: Get mastery label
+progressSchema.methods.getMasteryLabel = function() {
+  const labels = ['Anfänger', 'Grundkenntnisse', 'Fortgeschritten', 'Gut', 'Sehr Gut', 'Master'];
+  return labels[this.masteryLevel] || 'Unbekannt';
+};
+
+// Method: Get proficiency category
+progressSchema.methods.getProficiencyCategory = function() {
+  if (this.proficiency >= 90) return 'mastered';
+  if (this.proficiency >= 70) return 'good';
+  if (this.proficiency >= 50) return 'needs_review';
+  return 'weak';
 };
 
 // Method: Get progress summary
@@ -290,13 +343,78 @@ progressSchema.statics.createOrUpdate = async function(userId, tk, chapter) {
     return existing;
   }
   
+  // Auto-determine chapter from TK if not provided
+  const determinedChapter = chapter || TK_TO_CHAPTER[tk] || 'I';
+  
   const progress = new this({
     user: userId,
     tk,
-    chapter
+    chapter: determinedChapter
   });
   
   return await progress.save();
+};
+
+// Static: Get user's weak TKs (proficiency < 70%)
+progressSchema.statics.getWeakTks = async function(userId, threshold = 70) {
+  return await this.find({ 
+    user: userId, 
+    proficiency: { $lt: threshold },
+    totalQuestions: { $gt: 0 }
+  })
+    .sort({ proficiency: 1, lastPracticed: 1 })
+    .select('tk chapter proficiency masteryLevel lastPracticed -_id');
+};
+
+// Static: Get user's mastered TKs (proficiency >= 80%)
+progressSchema.statics.getMasteredTks = async function(userId, threshold = 80) {
+  return await this.find({ 
+    user: userId, 
+    proficiency: { $gte: threshold },
+    totalQuestions: { $gt: 0 }
+  })
+    .sort({ proficiency: -1, lastPracticed: -1 })
+    .select('tk chapter proficiency masteryLevel lastPracticed -_id');
+};
+
+// Static: Get user's next recommended TKs to practice
+progressSchema.statics.getRecommendedTks = async function(userId) {
+  // Get all user progress
+  const allProgress = await this.find({ user: userId, totalQuestions: { $gt: 0 } })
+    .sort({ lastPracticed: 1 });
+  
+  // Categorize by proficiency
+  const weak = allProgress.filter(p => p.proficiency < 50);
+  const needsReview = allProgress.filter(p => p.proficiency >= 50 && p.proficiency < 70);
+  const good = allProgress.filter(p => p.proficiency >= 70 && p.proficiency < 80);
+  const mastered = allProgress.filter(p => p.proficiency >= 80);
+  
+  // Prioritize: weak TKs not practiced recently, then needs review
+  const recommendations = [];
+  
+  // Add weak TKs that haven't been practiced in a while
+  weak.sort((a, b) => a.lastPracticed - b.lastPracticed)
+     .slice(0, 3)
+     .forEach(p => recommendations.push({ ...p.toObject(), priority: 1, reason: 'Schwach und lange nicht geübt' }));
+  
+  // Add needs review TKs
+  needsReview.sort((a, b) => a.proficiency - b.proficiency)
+              .slice(0, 3)
+              .forEach(p => recommendations.push({ ...p.toObject(), priority: 2, reason: 'Benötigt Wiederholung' }));
+  
+  // Add good TKs that need to be maintained
+  good.sort((a, b) => b.lastPracticed - a.lastPracticed)
+      .slice(0, 2)
+      .forEach(p => recommendations.push({ ...p.toObject(), priority: 3, reason: 'Gut, aber Wiederholung empfohlen' }));
+  
+  // If we don't have enough recommendations, add mastered TKs for maintenance
+  if (recommendations.length < 5 && mastered.length > 0) {
+    mastered.sort((a, b) => b.lastPracticed - a.lastPracticed)
+            .slice(0, 5 - recommendations.length)
+            .forEach(p => recommendations.push({ ...p.toObject(), priority: 4, reason: 'Mastered - zur Wiederholung' }));
+  }
+  
+  return recommendations.sort((a, b) => a.priority - b.priority);
 };
 
 // Indexes
@@ -306,6 +424,13 @@ progressSchema.index({ tk: 1 });
 progressSchema.index({ chapter: 1 });
 progressSchema.index({ proficiency: -1 });
 progressSchema.index({ lastPracticed: -1 });
+progressSchema.index({ masteryLevel: -1 });
+progressSchema.index({ firstPracticed: 1 });
+
+// Compound indexes for common queries
+progressSchema.index({ user: 1, chapter: 1 });
+progressSchema.index({ user: 1, proficiency: -1 });
+progressSchema.index({ user: 1, lastPracticed: -1 });
 
 // Create model
 const Progress = mongoose.model('Progress', progressSchema);

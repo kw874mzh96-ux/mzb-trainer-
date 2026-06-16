@@ -66,14 +66,23 @@ const sessionSchema = new Schema({
     enum: Object.values(MODES),
     default: MODES.LEARN
   },
-  selectedTks: [{
-    type: Number,
-    min: 1,
-    max: 73
-  }],
+  selectedTks: {
+    type: [Number],
+    validate: {
+      validator: function(tks) {
+        // Check for duplicates
+        const uniqueTks = new Set(tks);
+        return uniqueTks.size === tks.length && tks.every(tk => tk >= 1 && tk <= 73);
+      },
+      message: 'Selected TKs must be unique and between 1 and 73'
+    },
+    default: []
+  },
   questionCount: {
     type: Number,
-    default: 30
+    default: 30,
+    min: [1, 'Question count must be at least 1'],
+    max: [200, 'Question count cannot exceed 200']
   },
   questions: [{
     type: Schema.Types.ObjectId,
@@ -133,10 +142,9 @@ const sessionSchema = new Schema({
       default: 0
     }
   }],
-  // Device information
+  // Device information (IP address is not stored for privacy reasons)
   deviceInfo: {
     userAgent: String,
-    ipAddress: String,
     platform: String
   },
   // Session metadata
@@ -232,10 +240,37 @@ sessionSchema.methods.complete = function() {
 };
 
 // Method: Update TK statistics
-sessionSchema.methods.updateTkStats = function() {
-  // This would be populated from the questions array
-  // For now, we'll leave it as a placeholder
-  // In practice, you would iterate through answers and aggregate by TK
+sessionSchema.methods.updateTkStats = async function() {
+  const Question = require('./Question').Question;
+  
+  // Get all questions with their TKs
+  const questions = await Question.find({ _id: { $in: this.questions } }).select('tk -_id');
+  
+  // Create a map of questionId to TK
+  const questionTkMap = {};
+  questions.forEach(q => {
+    questionTkMap[q._id.toString()] = q.tk;
+  });
+  
+  // Aggregate answers by TK
+  const tkStatsMap = {};
+  this.answers.forEach(answer => {
+    const tk = questionTkMap[answer.question.toString()];
+    if (tk) {
+      if (!tkStatsMap[tk]) {
+        tkStatsMap[tk] = { tk, correct: 0, total: 0 };
+      }
+      tkStatsMap[tk].total += 1;
+      if (answer.isCorrect) {
+        tkStatsMap[tk].correct += 1;
+      }
+    }
+  });
+  
+  // Update the tkStats array
+  this.tkStats = Object.values(tkStatsMap);
+  
+  return this.save();
 };
 
 // Method: Get session summary
@@ -262,12 +297,17 @@ sessionSchema.methods.getSummary = function() {
   };
 };
 
-// Method: Get current question
+// Method: Get current question (returns the question ID)
 sessionSchema.methods.getCurrentQuestion = function() {
   if (this.currentQuestionIndex >= 0 && this.currentQuestionIndex < this.questions.length) {
     return this.questions[this.currentQuestionIndex];
   }
   return null;
+};
+
+// Method: Get current question index
+sessionSchema.methods.getCurrentQuestionIndex = function() {
+  return this.currentQuestionIndex;
 };
 
 // Method: Get next question
@@ -292,7 +332,7 @@ sessionSchema.methods.getPreviousQuestion = function() {
 
 // Static: Create new session
 sessionSchema.statics.createSession = async function(userId, options = {}) {
-  const { mode = MODES.LEARN, selectedTks = [], questionCount = 30 } = options;
+  const { mode = MODES.LEARN, selectedTks = [], questionCount = 30, excludeQuestions = [] } = options;
   
   // Get questions based on filters
   const Question = require('./Question').Question;
@@ -301,6 +341,11 @@ sessionSchema.statics.createSession = async function(userId, options = {}) {
   
   if (selectedTks.length > 0) {
     query.tk = { $in: selectedTks };
+  }
+  
+  // Exclude already answered questions (for adaptive learning)
+  if (excludeQuestions.length > 0) {
+    query._id = { $nin: excludeQuestions };
   }
   
   // Get random questions
@@ -317,11 +362,35 @@ sessionSchema.statics.createSession = async function(userId, options = {}) {
     user: userId,
     mode,
     selectedTks,
-    questionCount,
+    questionCount: Math.min(questionCount, questions.length),
     questions: questions.map(q => q._id)
   });
   
   return await session.save();
+};
+
+// Static: Create adaptive session based on user's weak areas
+sessionSchema.statics.createAdaptiveSession = async function(userId, options = {}) {
+  const { mode = MODES.LEARN, questionCount = 30 } = options;
+  const Progress = require('./Progress').Progress;
+  const Question = require('./Question').Question;
+  
+  // Get user's weak TKs (success rate < 70%)
+  const progress = await Progress.find({ user: userId, proficiency: { $lt: 70 } })
+    .sort({ proficiency: 1 })
+    .limit(5);
+  
+  const weakTks = progress.map(p => p.tk);
+  
+  // If no weak TKs found, use all TKs
+  const selectedTks = weakTks.length > 0 ? weakTks : [];
+  
+  // Create session with questions from weak areas
+  return this.createSession(userId, {
+    mode,
+    selectedTks,
+    questionCount
+  });
 };
 
 // Static: Get user sessions
@@ -391,6 +460,12 @@ sessionSchema.index({ status: 1 });
 sessionSchema.index({ startedAt: -1 });
 sessionSchema.index({ completedAt: -1 });
 sessionSchema.index({ score: -1 });
+sessionSchema.index({ 'selectedTks': 1 });
+
+// Compound indexes for common queries
+sessionSchema.index({ user: 1, status: 1 });
+sessionSchema.index({ user: 1, mode: 1 });
+sessionSchema.index({ user: 1, startedAt: -1 });
 
 // Create model
 const Session = mongoose.model('Session', sessionSchema);

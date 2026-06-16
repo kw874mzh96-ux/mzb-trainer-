@@ -6,6 +6,7 @@
 const mongoose = require('mongoose');
 const validator = require('validator');
 const { Schema } = mongoose;
+const { CHAPTERS, TK_TITLES } = require('../scripts/tkTitles');
 
 // Question Difficulty Levels
 const DIFFICULTY = {
@@ -16,12 +17,13 @@ const DIFFICULTY = {
   MASTER: 5
 };
 
-// Question Categories (Chapters)
-const CHAPTERS = {
-  I: 'I. DNA und RNA',
-  II: 'II. Posttranskription & Translation',
-  III: 'III. Signalübertragung & Zellzyklus',
-  IV: 'IV. Zellbiologie'
+// Difficulty labels for display
+const DIFFICULTY_LABELS = {
+  1: 'Leicht',
+  2: 'Mittel',
+  3: 'Schwer',
+  4: 'Experte',
+  5: 'Master'
 };
 
 // Question Schema
@@ -48,12 +50,12 @@ const questionSchema = new Schema({
     required: [true, 'Options are required'],
     validate: {
       validator: function(options) {
-        return options.length === 4;
+        return options.length === 4 && options.every(opt => opt.trim().length > 0);
       },
-      message: 'Exactly 4 options are required'
+      message: 'Exactly 4 non-empty options are required'
     },
     set: function(options) {
-      return options.map(opt => opt.trim().substring(0, 500));
+      return options.map(opt => opt.trim().substring(0, 500)).filter(opt => opt.length > 0);
     }
   },
   correctAnswer: {
@@ -112,7 +114,7 @@ const questionSchema = new Schema({
   },
   isApproved: {
     type: Boolean,
-    default: true
+    default: false // New questions must be approved by default
   },
   notes: {
     type: String,
@@ -130,10 +132,19 @@ questionSchema.virtual('correctOption').get(function() {
   return this.options[this.correctAnswer];
 });
 
-// Virtual: TK Title from configuration
+// Virtual: TK Title from configuration (cached from imported TK_TITLES)
 questionSchema.virtual('tkTitle').get(function() {
-  const TK_TITLES = require('../scripts/tkTitles');
   return TK_TITLES[this.tk] || `TK ${this.tk}`;
+});
+
+// Virtual: Chapter title
+questionSchema.virtual('chapterTitle').get(function() {
+  return CHAPTERS[this.chapter] || this.chapter;
+});
+
+// Virtual: Difficulty label
+questionSchema.virtual('difficultyLabel').get(function() {
+  return DIFFICULTY_LABELS[this.difficulty] || 'Unbekannt';
 });
 
 // Pre-save middleware: Update success rate
@@ -168,7 +179,24 @@ questionSchema.methods.getWithStats = function() {
     ...question,
     correctOption: this.correctOption,
     tkTitle: this.tkTitle,
-    chapterTitle: CHAPTERS[this.chapter]
+    chapterTitle: this.chapterTitle,
+    difficultyLabel: this.difficultyLabel
+  };
+};
+
+// Method: Get public question (without internal stats)
+questionSchema.methods.getPublicQuestion = function() {
+  const question = this.toObject();
+  
+  // Remove internal stats for public display
+  const { views, correctCount, incorrectCount, ...publicQuestion } = question;
+  
+  return {
+    ...publicQuestion,
+    correctOption: this.correctOption,
+    tkTitle: this.tkTitle,
+    chapterTitle: this.chapterTitle,
+    difficultyLabel: this.difficultyLabel
   };
 };
 
@@ -199,7 +227,7 @@ questionSchema.statics.getRandomQuestions = async function(count, filter = {}) {
 
 // Static: Search questions
 questionSchema.statics.search = async function(query, options = {}) {
-  const { page = 1, limit = 20, tk, chapter, difficulty, tags, isCustom } = options;
+  const { page = 1, limit = 20, tk, chapter, difficulty, tags, isCustom, isApproved, sortBy = 'createdAt', sortOrder = -1 } = options;
   
   const match = {};
   
@@ -216,9 +244,13 @@ questionSchema.statics.search = async function(query, options = {}) {
   if (difficulty) match.difficulty = difficulty;
   if (tags && tags.length > 0) match.tags = { $in: tags };
   if (isCustom !== undefined) match.isCustom = isCustom;
+  if (isApproved !== undefined) match.isApproved = isApproved;
+  
+  const sort = {};
+  sort[sortBy] = sortOrder;
   
   return await this.find(match)
-    .sort({ createdAt: -1 })
+    .sort(sort)
     .skip((page - 1) * limit)
     .limit(limit);
 };
@@ -257,10 +289,17 @@ questionSchema.index({ chapter: 1 });
 questionSchema.index({ difficulty: 1 });
 questionSchema.index({ tags: 1 });
 questionSchema.index({ isCustom: 1 });
+questionSchema.index({ isApproved: 1 });
 questionSchema.index({ createdBy: 1 });
 questionSchema.index({ createdAt: -1 });
+questionSchema.index({ updatedAt: -1 });
 questionSchema.index({ views: -1 });
 questionSchema.index({ successRate: -1 });
+
+// Compound indexes for common queries
+questionSchema.index({ tk: 1, chapter: 1 });
+questionSchema.index({ chapter: 1, difficulty: 1 });
+questionSchema.index({ isApproved: 1, tk: 1 });
 
 // Text index for search
 questionSchema.index({
@@ -282,6 +321,7 @@ const Question = mongoose.model('Question', questionSchema);
 module.exports = {
   Question,
   DIFFICULTY,
+  DIFFICULTY_LABELS,
   CHAPTERS,
   questionSchema
 };
