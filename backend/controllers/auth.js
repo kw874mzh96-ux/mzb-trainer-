@@ -3,11 +3,11 @@
  * Handles user authentication and authorization
  */
 
-const { User, ROLES } = require('../models/User');
+const { User, ROLES, hashToken } = require('../models/User');
 const { generateToken, generateTokenPair, verifyToken, TOKEN_TYPES } = require('../config/jwt');
 const { AuthenticationError, ValidationError, NotFoundError } = require('../utils/errorHandler');
-const { logger } = require('../config/db');
-const { setRefreshTokenCookie, clearAuthCookies } = require('../middleware/auth');
+const logger = require('../utils/logger');
+const { setRefreshTokenCookie, setAccessTokenCookie, clearAuthCookies } = require('../middleware/auth');
 
 /**
  * Register a new user
@@ -42,22 +42,23 @@ async function register(req, res) {
   const payload = { id: user._id, role: user.role };
   const { accessToken, refreshToken } = generateTokenPair(payload);
 
-  // Save refresh token to user
-  user.refreshToken = refreshToken;
+  // Hash and store refresh token (in production, use Redis instead)
+  const refreshTokenHash = hashToken(refreshToken);
+  user.refreshTokenHash = refreshTokenHash;
   user.refreshTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
   await user.save();
 
-  // Set refresh token cookie
+  // Set cookies
+  setAccessTokenCookie(res, accessToken);
   setRefreshTokenCookie(res, refreshToken);
 
-  // Return response
+  // Return response (don't return refreshToken in production for security)
   res.status(201).json({
     success: true,
-    message: 'User registered successfully',
+    message: 'User registered successfully. Please verify your email.',
     data: {
       user: user.getPublicProfile(),
       accessToken,
-      refreshToken,
       expiresIn: 15 * 60 // 15 minutes
     }
   });
@@ -87,26 +88,32 @@ async function login(req, res) {
     throw new AuthenticationError('Account is deactivated');
   }
 
+  // Check if user is deleted
+  if (user.deletedAt) {
+    throw new AuthenticationError('Account has been deleted');
+  }
+
   // Generate tokens
   const payload = { id: user._id, role: user.role };
   const { accessToken, refreshToken } = generateTokenPair(payload);
 
-  // Save refresh token to user
-  user.refreshToken = refreshToken;
+  // Hash and store refresh token (in production, use Redis instead)
+  const refreshTokenHash = hashToken(refreshToken);
+  user.refreshTokenHash = refreshTokenHash;
   user.refreshTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
   await user.save();
 
-  // Set refresh token cookie
+  // Set cookies
+  setAccessTokenCookie(res, accessToken);
   setRefreshTokenCookie(res, refreshToken);
 
-  // Return response
+  // Return response (don't return refreshToken in production for security)
   res.json({
     success: true,
     message: 'Login successful',
     data: {
       user: user.getPublicProfile(),
       accessToken,
-      refreshToken,
       expiresIn: 15 * 60 // 15 minutes
     }
   });
@@ -118,8 +125,8 @@ async function login(req, res) {
 async function logout(req, res) {
   const user = req.user;
 
-  // Clear refresh token
-  user.refreshToken = null;
+  // Clear refresh token hash
+  user.refreshTokenHash = null;
   user.refreshTokenExpires = null;
   await user.save();
 
@@ -138,26 +145,26 @@ async function logout(req, res) {
  */
 async function refreshToken(req, res) {
   const user = req.user;
-  const oldRefreshToken = req.refreshToken;
 
   // Generate new tokens
   const payload = { id: user._id, role: user.role };
   const { accessToken, refreshToken: newRefreshToken } = generateTokenPair(payload);
 
-  // Update refresh token
-  user.refreshToken = newRefreshToken;
+  // Hash and store new refresh token
+  const refreshTokenHash = hashToken(newRefreshToken);
+  user.refreshTokenHash = refreshTokenHash;
   user.refreshTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000); // 7 days
   await user.save();
 
-  // Set new refresh token cookie
+  // Set new cookies
+  setAccessTokenCookie(res, accessToken);
   setRefreshTokenCookie(res, newRefreshToken);
 
-  // Return response
+  // Return response (don't return refreshToken in production for security)
   res.json({
     success: true,
     data: {
       accessToken,
-      refreshToken: newRefreshToken,
       expiresIn: 15 * 60 // 15 minutes
     }
   });
@@ -213,15 +220,16 @@ async function forgotPassword(req, res) {
 async function resetPassword(req, res) {
   const { token, password } = req.body;
 
-  // Find user with reset token
-  const user = await User.findOne({ passwordResetToken: token })
-    .select('+passwordResetToken +passwordResetTokenExpires');
+  // Find user with reset token hash
+  const user = await User.findOne({ 
+    passwordResetTokenHash: hashToken(token) 
+  }).select('+passwordResetTokenHash +passwordResetTokenExpires');
 
   if (!user) {
     throw new NotFoundError('User', 'with reset token');
   }
 
-  // Check if token is valid
+  // Check if token is valid (using hash comparison)
   if (!user.isPasswordResetTokenValid(token)) {
     throw new AuthenticationError('Invalid or expired reset token');
   }
@@ -229,6 +237,7 @@ async function resetPassword(req, res) {
   // Update password
   user.password = password;
   user.passwordResetToken = null;
+  user.passwordResetTokenHash = null;
   user.passwordResetTokenExpires = null;
   await user.save();
 
@@ -236,12 +245,14 @@ async function resetPassword(req, res) {
   const payload = { id: user._id, role: user.role };
   const { accessToken, refreshToken } = generateTokenPair(payload);
 
-  // Save refresh token
-  user.refreshToken = refreshToken;
+  // Hash and store refresh token
+  const refreshTokenHash = hashToken(refreshToken);
+  user.refreshTokenHash = refreshTokenHash;
   user.refreshTokenExpires = new Date(Date.now() + 7 * 24 * 60 * 60 * 1000);
   await user.save();
 
-  // Set refresh token cookie
+  // Set cookies
+  setAccessTokenCookie(res, accessToken);
   setRefreshTokenCookie(res, refreshToken);
 
   res.json({
@@ -250,7 +261,6 @@ async function resetPassword(req, res) {
     data: {
       user: user.getPublicProfile(),
       accessToken,
-      refreshToken,
       expiresIn: 15 * 60
     }
   });
@@ -262,15 +272,16 @@ async function resetPassword(req, res) {
 async function verifyEmail(req, res) {
   const { token } = req.params;
 
-  // Find user with verification token
-  const user = await User.findOne({ verificationToken: token })
-    .select('+verificationToken +verificationTokenExpires');
+  // Find user with verification token hash
+  const user = await User.findOne({ 
+    verificationTokenHash: hashToken(token) 
+  }).select('+verificationTokenHash +verificationTokenExpires');
 
   if (!user) {
     throw new NotFoundError('User', 'with verification token');
   }
 
-  // Check if token is valid
+  // Check if token is valid (using hash comparison)
   if (!user.isVerificationTokenValid(token)) {
     throw new AuthenticationError('Invalid or expired verification token');
   }
@@ -278,6 +289,7 @@ async function verifyEmail(req, res) {
   // Verify email
   user.emailVerified = true;
   user.verificationToken = null;
+  user.verificationTokenHash = null;
   user.verificationTokenExpires = null;
   await user.save();
 
