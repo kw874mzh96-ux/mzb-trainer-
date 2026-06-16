@@ -6,7 +6,7 @@
 const express = require('express');
 const router = express.Router();
 const { asyncHandler } = require('../utils/errorHandler');
-const { authenticate, optionalAuth, refreshToken, setRefreshTokenCookie, clearAuthCookies } = require('../middleware/auth');
+const { authenticate, optionalAuth } = require('../middleware/auth');
 const { validate } = require('../middleware/validation');
 const { registerSchema, loginSchema, forgotPasswordSchema, resetPasswordSchema } = require('../middleware/validation');
 const authController = require('../controllers/auth');
