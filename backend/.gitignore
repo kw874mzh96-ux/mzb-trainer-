@@ -3,13 +3,14 @@ node_modules/
 
 # Environment files
 .env
-.env.local
-.env.*.local
+.env.*
+!.env.example
 
 # Logs
 logs/
 *.log
 npm-debug.log*
+yarn-error.log
 
 # Test coverage
 coverage/
@@ -35,3 +36,17 @@ dist/
 # Temporary files
 tmp/
 temp/
+
+# Process files
+*.pid
+*.seed
+
+# Editor
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+# Test
+.nyc_output/
