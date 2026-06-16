@@ -9,15 +9,8 @@ const { Question } = require('../models/Question');
 const { Progress } = require('../models/Progress');
 const { User } = require('../models/User');
 const { NotFoundError, AuthorizationError, ValidationError } = require('../utils/errorHandler');
-const { logger } = require('../config/db');
-
-// TK to Chapter mapping
-const TK_TO_CHAPTER = {
-  1: 'I', 2: 'I', 3: 'I', 4: 'I', 5: 'I', 6: 'I', 7: 'I', 8: 'I', 9: 'I', 10: 'I', 11: 'I', 12: 'I', 13: 'I', 14: 'I', 15: 'I', 16: 'I', 17: 'I', 18: 'I', 19: 'I',
-  20: 'II', 21: 'II', 22: 'II', 23: 'II', 24: 'II', 25: 'II', 26: 'II', 27: 'II', 28: 'II', 29: 'II', 30: 'II', 31: 'II', 32: 'II', 33: 'II', 34: 'II', 35: 'II', 36: 'II', 37: 'II', 38: 'II',
-  39: 'III', 40: 'III', 41: 'III', 42: 'III', 43: 'III', 44: 'III', 45: 'III', 46: 'III', 47: 'III', 48: 'III', 49: 'III', 50: 'III', 51: 'III', 52: 'III', 53: 'III', 54: 'III', 55: 'III', 56: 'III', 57: 'III', 58: 'III', 59: 'III', 60: 'III',
-  61: 'IV', 62: 'IV', 63: 'IV', 64: 'IV', 65: 'IV', 66: 'IV', 67: 'IV', 68: 'IV', 69: 'IV', 70: 'IV', 71: 'IV', 72: 'IV', 73: 'IV'
-};
+const logger = require('../utils/logger');
+const { TK_TO_CHAPTER } = require('../scripts/tkTitles');
 
 /**
  * Create a new quiz session
@@ -63,7 +56,7 @@ async function createSession(req, res) {
     questions: questions.map(q => q._id),
     deviceInfo: {
       userAgent: req.get('User-Agent'),
-      ipAddress: req.ip,
+      // IP address is not stored for privacy reasons
       platform: req.platform || 'web'
     }
   });
@@ -591,10 +584,12 @@ async function getUserStatistics(req, res) {
 
 /**
  * Delete a session
+ * Uses soft delete by default, hard delete with force=true
  */
 async function deleteSession(req, res) {
   const { id } = req.params;
   const user = req.user;
+  const { force = 'false' } = req.query;
 
   const session = await Session.findById(id);
 
@@ -607,12 +602,21 @@ async function deleteSession(req, res) {
     throw new AuthorizationError('You can only delete your own sessions');
   }
 
-  await session.deleteOne();
-
-  res.json({
-    success: true,
-    message: 'Session deleted successfully'
-  });
+  if (force === 'true') {
+    await session.deleteOne();
+    res.json({
+      success: true,
+      message: 'Session permanently deleted'
+    });
+  } else {
+    // Soft delete by marking as abandoned
+    session.status = STATUS.ABANDONED;
+    await session.save();
+    res.json({
+      success: true,
+      message: 'Session soft-deleted (abandoned). Use force=true to permanently delete.'
+    });
+  }
 }
 
 module.exports = {
