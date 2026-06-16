@@ -6,7 +6,7 @@
 const jwt = require('jsonwebtoken');
 const { User, ROLES } = require('../models/User');
 const { verifyToken, TOKEN_TYPES } = require('../config/jwt');
-const { logger } = require('../config/db');
+const logger = require('../utils/logger');
 
 /**
  * Extract token from request
@@ -14,9 +14,12 @@ const { logger } = require('../config/db');
  * @returns {string|null} Token or null
  */
 function extractToken(req) {
-  // Check Authorization header
-  if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) {
-    return req.headers.authorization.split(' ')[1];
+  // Check Authorization header (case-insensitive Bearer)
+  if (req.headers.authorization) {
+    const authHeader = req.headers.authorization;
+    if (authHeader.toLowerCase().startsWith('bearer ')) {
+      return authHeader.split(' ')[1];
+    }
   }
 
   // Check cookies
@@ -62,12 +65,20 @@ async function authenticate(req, res, next) {
       });
     }
 
-    // Check if user is active
+    // Check if user is active or deleted
     if (!user.isActive) {
       return res.status(403).json({
         success: false,
         error: 'Account is deactivated',
         code: 'ACCOUNT_DEACTIVATED'
+      });
+    }
+
+    if (user.deletedAt) {
+      return res.status(403).json({
+        success: false,
+        error: 'Account has been deleted',
+        code: 'ACCOUNT_DELETED'
       });
     }
 
@@ -223,6 +234,7 @@ function isOwner(resourceField = 'user') {
 /**
  * Refresh Token Middleware
  * Validates refresh token and issues new access token
+ * Note: In production, refresh tokens should be stored in Redis or a separate collection
  */
 async function refreshToken(req, res, next) {
   try {
@@ -239,9 +251,8 @@ async function refreshToken(req, res, next) {
     // Verify refresh token
     const payload = await verifyToken(refreshToken, TOKEN_TYPES.REFRESH);
     
-    // Find user with refresh token
-    const user = await User.findById(payload.id)
-      .select('+refreshToken +refreshTokenExpires');
+    // Find user
+    const user = await User.findById(payload.id);
     
     if (!user) {
       return res.status(401).json({
@@ -251,22 +262,38 @@ async function refreshToken(req, res, next) {
       });
     }
 
-    // Check if refresh token matches
-    if (user.refreshToken !== refreshToken) {
-      return res.status(401).json({
+    // Check if user is active or deleted
+    if (!user.isActive) {
+      return res.status(403).json({
         success: false,
-        error: 'Invalid refresh token',
-        code: 'INVALID_REFRESH_TOKEN'
+        error: 'Account is deactivated',
+        code: 'ACCOUNT_DEACTIVATED'
       });
     }
 
-    // Check if refresh token is expired
-    if (user.refreshTokenExpires < new Date()) {
-      return res.status(401).json({
+    if (user.deletedAt) {
+      return res.status(403).json({
         success: false,
-        error: 'Refresh token expired',
-        code: 'REFRESH_TOKEN_EXPIRED'
+        error: 'Account has been deleted',
+        code: 'ACCOUNT_DELETED'
       });
+    }
+
+    // In production, validate refresh token from Redis or separate collection
+    // For now, we'll use the hashToken function to verify
+    const { hashToken } = require('../models/User');
+    
+    // Check if the refresh token hash matches (if stored)
+    // Note: This is a placeholder - in production, use Redis
+    if (user.refreshTokenHash) {
+      const hash = hashToken(refreshToken);
+      if (user.refreshTokenHash !== hash) {
+        return res.status(401).json({
+          success: false,
+          error: 'Invalid refresh token',
+          code: 'INVALID_REFRESH_TOKEN'
+        });
+      }
     }
 
     // Attach user to request
@@ -278,6 +305,14 @@ async function refreshToken(req, res, next) {
   } catch (error) {
     logger.error(`Refresh token error: ${error.message}`);
     
+    if (error.message.includes('jwt expired')) {
+      return res.status(401).json({
+        success: false,
+        error: 'Refresh token expired',
+        code: 'REFRESH_TOKEN_EXPIRED'
+      });
+    }
+
     return res.status(401).json({
       success: false,
       error: 'Refresh token validation failed',
@@ -296,7 +331,23 @@ function setRefreshTokenCookie(res, token) {
     httpOnly: true,
     secure: process.env.NODE_ENV === 'production',
     sameSite: 'strict',
+    path: '/api/auth',
     maxAge: 7 * 24 * 60 * 60 * 1000 // 7 days
+  });
+}
+
+/**
+ * Set Access Token Cookie
+ * @param {Object} res - Express response
+ * @param {string} token - Access token
+ */
+function setAccessTokenCookie(res, token) {
+  res.cookie('accessToken', token, {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === 'production',
+    sameSite: 'strict',
+    path: '/api',
+    maxAge: 15 * 60 * 1000 // 15 minutes (same as JWT expiry)
   });
 }
 
@@ -305,8 +356,8 @@ function setRefreshTokenCookie(res, token) {
  * @param {Object} res - Express response
  */
 function clearAuthCookies(res) {
-  res.clearCookie('accessToken');
-  res.clearCookie('refreshToken');
+  res.clearCookie('accessToken', { path: '/api' });
+  res.clearCookie('refreshToken', { path: '/api/auth' });
 }
 
 module.exports = {
@@ -319,5 +370,6 @@ module.exports = {
   refreshToken,
   extractToken,
   setRefreshTokenCookie,
+  setAccessTokenCookie,
   clearAuthCookies
 };
