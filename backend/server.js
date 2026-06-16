@@ -9,8 +9,85 @@ const morgan = require('morgan');
 const cookieParser = require('cookie-parser');
 const path = require('path');
 
-// Import configurations
-const { connectDB, logger: dbLogger } = require('./config/db');
+// 10. Graceful Shutdown
+// ===========================================
+process.on('SIGTERM', () => {
+  logger.info('SIGTERM received. Shutting down gracefully...');
+  server.close(() => {
+    logger.info('Server closed');
+    process.exit(0);
+  });
+});
+
+process.on('SIGINT', () => {
+  logger.info('SIGINT received. Shutting down gracefully...');
+  server.close(() => {
+    logger.info('Server closed');
+    process.exit(0);
+  });
+});
+
+// Handle unhandled promise rejections
+process.on('unhandledRejection', (err) => {
+  logger.error(`Unhandled Rejection: ${err.message}`, { stack: err.stack });
+});
+
+// Handle uncaught exceptions
+process.on('uncaughtException', (err) => {
+  logger.error(`Uncaught Exception: ${err.message}`, { stack: err.stack });
+  process.exit(1);
+});
+=======
+// ===========================================
+// 10. Graceful Shutdown
+// ===========================================
+const gracefulShutdown = async (signal) => {
+  logger.info(`${signal} received. Shutting down gracefully...`);
+  
+  // Close server
+  server.close(async () => {
+    logger.info('Server closed');
+    
+    // Close database connection
+    try {
+      const { disconnectDB } = require('./config/db');
+      await disconnectDB();
+      logger.info('Database connection closed');
+    } catch (err) {
+      logger.error(`Error closing database connection: ${err.message}`);
+    }
+    
+    process.exit(0);
+  });
+
+  // Force shutdown after 30 seconds
+  setTimeout(() => {
+    logger.error('Forced shutdown after timeout');
+    process.exit(1);
+  }, 30000);
+};
+
+process.on('SIGTERM', () => gracefulShutdown('SIGTERM'));
+process.on('SIGINT', () => gracefulShutdown('SIGINT'));
+process.on('SIGQUIT', () => gracefulShutdown('SIGQUIT'));
+
+// Handle unhandled promise rejections
+process.on('unhandledRejection', (err) => {
+  logger.error(`Unhandled Rejection: ${err.message}`, { 
+    stack: err.stack,
+    error: err 
+  });
+});
+
+// Handle uncaught exceptions
+process.on('uncaughtException', (err) => {
+  logger.error(`Uncaught Exception: ${err.message}`, { 
+    stack: err.stack,
+    error: err 
+  });
+  process.exit(1);
+});Import configurations
+const { connectDB } = require('./config/db');
 const { createSecurityMiddleware, trustProxyMiddleware } = require('./config/security');
 const { setupSwagger } = require('./utils/swagger');
 const { logger, requestLogger } = require('./utils/logger');
