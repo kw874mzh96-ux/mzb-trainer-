@@ -8,7 +8,7 @@ const { User, ROLES } = require('../models/User');
 const { Session } = require('../models/Session');
 const { Progress } = require('../models/Progress');
 const { NotFoundError, AuthorizationError, ValidationError } = require('../utils/errorHandler');
-const { logger } = require('../config/db');
+const logger = require('../utils/logger');
 
 /**
  * Get current user profile
@@ -17,12 +17,16 @@ const { logger } = require('../config/db');
 async function getProfile(req, res) {
   const user = req.user;
 
-  // Get user with populated stats
-  const userWithStats = await User.findById(user._id)
+  // Get user with populated stats (exclude deleted users)
+  const userWithStats = await User.findOne({ _id: user._id, deletedAt: null })
     .populate({
       path: 'stats',
       select: 'totalSessions totalQuestionsAnswered correctAnswers averageScore streak lastActivity'
     });
+
+  if (!userWithStats) {
+    throw new NotFoundError('User', user._id);
+  }
 
   // Get recent sessions
   const recentSessions = await Session.find({ user: user._id })
@@ -231,16 +235,17 @@ function getLearningRecommendations(userId, tkStats) {
  * Get all users (Admin only)
  */
 async function getAllUsers(req, res) {
-  const { page = 1, limit = 20, role } = req.query;
+  const { page = 1, limit = 20, role, includeDeleted = 'false' } = req.query;
 
-  const query = {};
+  const query = { deletedAt: null };
   if (role) query.role = role;
+  if (includeDeleted === 'true') delete query.deletedAt;
 
   const users = await User.find(query)
     .sort({ createdAt: -1 })
     .skip((page - 1) * limit)
     .limit(parseInt(limit))
-    .select('-password -refreshToken');
+    .select('-password -refreshTokenHash -verificationToken -passwordResetToken');
 
   const total = await User.countDocuments(query);
 
@@ -268,8 +273,8 @@ async function getUserById(req, res) {
     throw new AuthorizationError('You can only access your own profile');
   }
 
-  const targetUser = await User.findById(id)
-    .select('-password -refreshToken -verificationToken -passwordResetToken');
+  const targetUser = await User.findOne({ _id: id, deletedAt: null })
+    .select('-password -refreshTokenHash -verificationToken -verificationTokenHash -passwordResetToken -passwordResetTokenHash');
 
   if (!targetUser) {
     throw new NotFoundError('User', id);
@@ -310,23 +315,43 @@ async function updateUser(req, res) {
 
 /**
  * Delete user (Admin only)
+ * Uses soft delete by default, hard delete with force=true
  */
 async function deleteUser(req, res) {
   const { id } = req.params;
+  const { force = 'false' } = req.query;
 
-  const user = await User.findByIdAndDelete(id);
-  if (!user) {
-    throw new NotFoundError('User', id);
+  if (force === 'true') {
+    // Hard delete (for GDPR compliance)
+    const user = await User.findByIdAndDelete(id);
+    if (!user) {
+      throw new NotFoundError('User', id);
+    }
+
+    // Also delete related data
+    await Session.deleteMany({ user: id });
+    await Progress.deleteMany({ user: id });
+
+    res.json({
+      success: true,
+      message: 'User and related data permanently deleted'
+    });
+  } else {
+    // Soft delete
+    const user = await User.findById(id);
+    if (!user) {
+      throw new NotFoundError('User', id);
+    }
+
+    user.deletedAt = new Date();
+    user.isActive = false;
+    await user.save();
+
+    res.json({
+      success: true,
+      message: 'User soft-deleted successfully. Use force=true to permanently delete.'
+    });
   }
-
-  // Also delete related data
-  await Session.deleteMany({ user: id });
-  await Progress.deleteMany({ user: id });
-
-  res.json({
-    success: true,
-    message: 'User and related data deleted successfully'
-  });
 }
 
 module.exports = {
