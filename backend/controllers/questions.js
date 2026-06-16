@@ -7,15 +7,8 @@
 const { Question, CHAPTERS, DIFFICULTY } = require('../models/Question');
 const { Progress } = require('../models/Progress');
 const { NotFoundError, ValidationError, AuthorizationError } = require('../utils/errorHandler');
-const { logger } = require('../config/db');
-
-// TK to Chapter mapping (from the original HTML)
-const TK_TO_CHAPTER = {
-  1: 'I', 2: 'I', 3: 'I', 4: 'I', 5: 'I', 6: 'I', 7: 'I', 8: 'I', 9: 'I', 10: 'I', 11: 'I', 12: 'I', 13: 'I', 14: 'I', 15: 'I', 16: 'I', 17: 'I', 18: 'I', 19: 'I',
-  20: 'II', 21: 'II', 22: 'II', 23: 'II', 24: 'II', 25: 'II', 26: 'II', 27: 'II', 28: 'II', 29: 'II', 30: 'II', 31: 'II', 32: 'II', 33: 'II', 34: 'II', 35: 'II', 36: 'II', 37: 'II', 38: 'II',
-  39: 'III', 40: 'III', 41: 'III', 42: 'III', 43: 'III', 44: 'III', 45: 'III', 46: 'III', 47: 'III', 48: 'III', 49: 'III', 50: 'III', 51: 'III', 52: 'III', 53: 'III', 54: 'III', 55: 'III', 56: 'III', 57: 'III', 58: 'III', 59: 'III', 60: 'III',
-  61: 'IV', 62: 'IV', 63: 'IV', 64: 'IV', 65: 'IV', 66: 'IV', 67: 'IV', 68: 'IV', 69: 'IV', 70: 'IV', 71: 'IV', 72: 'IV', 73: 'IV'
-};
+const logger = require('../utils/logger');
+const { TK_TO_CHAPTER } = require('../scripts/tkTitles');
 
 /**
  * Get all questions with filtering and pagination
@@ -31,10 +24,19 @@ async function getAllQuestions(req, res) {
     isCustom,
     search,
     sortBy = 'createdAt',
-    sortOrder = 'desc'
+    sortOrder = 'desc',
+    includeUnapproved = 'false'
   } = req.query;
 
-  const query = { isApproved: true };
+  const user = req.user;
+  const query = {};
+
+  // Non-admin users can only see approved questions
+  if (!user || user.role !== 'admin') {
+    query.isApproved = true;
+  } else if (includeUnapproved === 'false') {
+    query.isApproved = true;
+  }
 
   // Filter by TK
   if (tk) {
@@ -95,12 +97,20 @@ async function getAllQuestions(req, res) {
  */
 async function getQuestionById(req, res) {
   const { id } = req.params;
+  const user = req.user;
 
   const question = await Question.findById(id)
     .populate('createdBy', 'username');
 
   if (!question) {
     throw new NotFoundError('Question', id);
+  }
+
+  // Check if user can access this question
+  if (!user || user.role !== 'admin') {
+    if (!question.isApproved) {
+      throw new AuthorizationError('This question is not approved and cannot be accessed');
+    }
   }
 
   // Increment view count
@@ -349,10 +359,12 @@ async function updateQuestion(req, res) {
 
 /**
  * Delete a question
+ * Uses soft delete by default, hard delete with force=true
  */
 async function deleteQuestion(req, res) {
   const { id } = req.params;
   const user = req.user;
+  const { force = 'false' } = req.query;
 
   const question = await Question.findById(id);
   if (!question) {
@@ -366,12 +378,23 @@ async function deleteQuestion(req, res) {
     }
   }
 
-  await question.deleteOne();
-
-  res.json({
-    success: true,
-    message: 'Question deleted successfully'
-  });
+  if (force === 'true') {
+    // Hard delete
+    await question.deleteOne();
+    res.json({
+      success: true,
+      message: 'Question permanently deleted'
+    });
+  } else {
+    // Soft delete
+    question.isApproved = false;
+    question.isCustom = true;
+    await question.save();
+    res.json({
+      success: true,
+      message: 'Question soft-deleted (unapproved). Use force=true to permanently delete.'
+    });
+  }
 }
 
 /**
