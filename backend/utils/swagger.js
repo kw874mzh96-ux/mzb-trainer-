@@ -5,7 +5,8 @@
 
 const swaggerJsdoc = require('swagger-jsdoc');
 const swaggerUi = require('swagger-ui-express');
-const { version } = require('../package.json');
+const packageJson = require('../package.json');
+const { version } = packageJson;
 
 // Swagger options
 const options = {
@@ -30,8 +31,16 @@ const options = {
         description: 'Local development server'
       },
       {
+        url: 'http://localhost:3001/api',
+        description: 'Local development with API base path'
+      },
+      {
         url: 'https://api.mzb-trainer.de',
         description: 'Production server'
+      },
+      {
+        url: 'https://api.mzb-trainer.de/api',
+        description: 'Production with API base path'
       }
     ],
     components: {
