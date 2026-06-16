@@ -9,22 +9,8 @@ const { Question } = require('../models/Question');
 const { User } = require('../models/User');
 const { Session } = require('../models/Session');
 const { NotFoundError, ValidationError } = require('../utils/errorHandler');
-const { logger } = require('../config/db');
-
-// TK to Chapter mapping
-const TK_TO_CHAPTER = {
-  1: 'I', 2: 'I', 3: 'I', 4: 'I', 5: 'I', 6: 'I', 7: 'I', 8: 'I', 9: 'I', 10: 'I', 11: 'I', 12: 'I', 13: 'I', 14: 'I', 15: 'I', 16: 'I', 17: 'I', 18: 'I', 19: 'I',
-  20: 'II', 21: 'II', 22: 'II', 23: 'II', 24: 'II', 25: 'II', 26: 'II', 27: 'II', 28: 'II', 29: 'II', 30: 'II', 31: 'II', 32: 'II', 33: 'II', 34: 'II', 35: 'II', 36: 'II', 37: 'II', 38: 'II',
-  39: 'III', 40: 'III', 41: 'III', 42: 'III', 43: 'III', 44: 'III', 45: 'III', 46: 'III', 47: 'III', 48: 'III', 49: 'III', 50: 'III', 51: 'III', 52: 'III', 53: 'III', 54: 'III', 55: 'III', 56: 'III', 57: 'III', 58: 'III', 59: 'III', 60: 'III',
-  61: 'IV', 62: 'IV', 63: 'IV', 64: 'IV', 65: 'IV', 66: 'IV', 67: 'IV', 68: 'IV', 69: 'IV', 70: 'IV', 71: 'IV', 72: 'IV', 73: 'IV'
-};
-
-const CHAPTERS = {
-  I: 'I. DNA und RNA',
-  II: 'II. Posttranskription & Translation',
-  III: 'III. Signalübertragung & Zellzyklus',
-  IV: 'IV. Zellbiologie'
-};
+const logger = require('../utils/logger');
+const { TK_TO_CHAPTER, CHAPTERS } = require('../scripts/tkTitles');
 
 /**
  * Get user progress for all TKs
