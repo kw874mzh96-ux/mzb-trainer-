@@ -4,7 +4,16 @@
  */
 
 const Joi = require('joi');
-const { logger } = require('../config/db');
+const logger = require('../utils/logger');
+const { CHAPTERS } = require('../scripts/tkTitles');
+
+// Custom validation for sanitizing HTML
+const sanitizeHtml = (value, helpers) => {
+  if (typeof value !== 'string') return value;
+  // Basic HTML sanitization - remove script tags and attributes
+  return value.replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '')
+             .replace(/<[^>]+>/g, '');
+};
 
 /**
  * Validation Schema Definitions
@@ -34,11 +43,12 @@ const registerSchema = Joi.object({
   password: Joi.string()
     .required()
     .min(8)
-    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
+    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d@$!%*?&]{8,}$/)
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Password is required',
       'string.min': 'Password must be at least 8 characters',
-      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
+      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, and one number'
     }),
   firstName: Joi.string()
     .max(50)
@@ -73,12 +83,14 @@ const updateProfileSchema = Joi.object({
   firstName: Joi.string()
     .max(50)
     .allow('')
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'string.max': 'First name cannot exceed 50 characters'
     }),
   lastName: Joi.string()
     .max(50)
     .allow('')
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'string.max': 'Last name cannot exceed 50 characters'
     }),
@@ -86,6 +98,7 @@ const updateProfileSchema = Joi.object({
     .uri()
     .max(255)
     .allow('')
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'string.uri': 'Avatar must be a valid URL',
       'string.max': 'Avatar URL cannot exceed 255 characters'
@@ -111,21 +124,24 @@ const updateProfileSchema = Joi.object({
 const changePasswordSchema = Joi.object({
   currentPassword: Joi.string()
     .required()
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Current password is required'
     }),
   newPassword: Joi.string()
     .required()
     .min(8)
-    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
+    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d@$!%*?&]{8,}$/)
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'New password is required',
       'string.min': 'Password must be at least 8 characters',
-      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
+      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, and one number'
     }),
   confirmPassword: Joi.string()
     .required()
     .valid(Joi.ref('newPassword'))
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Confirm password is required',
       'any.only': 'Passwords do not match'
@@ -145,21 +161,24 @@ const forgotPasswordSchema = Joi.object({
 const resetPasswordSchema = Joi.object({
   token: Joi.string()
     .required()
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Reset token is required'
     }),
   password: Joi.string()
     .required()
     .min(8)
-    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)(?=.*[@$!%*?&])[A-Za-z\d@$!%*?&]{8,}$/)
+    .pattern(/^(?=.*[a-z])(?=.*[A-Z])(?=.*\d)[A-Za-z\d@$!%*?&]{8,}$/)
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Password is required',
       'string.min': 'Password must be at least 8 characters',
-      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, one number, and one special character'
+      'string.pattern.base': 'Password must contain at least one uppercase letter, one lowercase letter, and one number'
     }),
   confirmPassword: Joi.string()
     .required()
     .valid(Joi.ref('password'))
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Confirm password is required',
       'any.only': 'Passwords do not match'
@@ -179,20 +198,21 @@ const createQuestionSchema = Joi.object({
     }),
   chapter: Joi.string()
     .required()
-    .valid('I', 'II', 'III', 'IV')
+    .valid(...Object.keys(CHAPTERS))
     .messages({
       'any.required': 'Chapter is required',
-      'any.only': 'Chapter must be one of: I, II, III, IV'
+      'any.only': `Chapter must be one of: ${Object.keys(CHAPTERS).join(', ')}`
     }),
   question: Joi.string()
     .required()
     .max(1000)
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'any.required': 'Question text is required',
       'string.max': 'Question cannot exceed 1000 characters'
     }),
   options: Joi.array()
-    .items(Joi.string().max(500))
+    .items(Joi.string().max(500).custom(sanitizeHtml, 'HTML sanitization'))
     .length(4)
     .required()
     .messages({
@@ -212,12 +232,14 @@ const createQuestionSchema = Joi.object({
   explanation: Joi.string()
     .max(2000)
     .allow('')
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'string.max': 'Explanation cannot exceed 2000 characters'
     }),
   tip: Joi.string()
     .max(500)
     .allow('')
+    .custom(sanitizeHtml, 'HTML sanitization')
     .messages({
       'string.max': 'Tip cannot exceed 500 characters'
     }),
@@ -235,7 +257,7 @@ const createQuestionSchema = Joi.object({
   isCustom: Joi.boolean()
     .default(false),
   isApproved: Joi.boolean()
-    .default(true),
+    .default(false),
   notes: Joi.string()
     .max(1000)
     .allow('')
