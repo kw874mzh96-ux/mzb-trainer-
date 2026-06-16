@@ -3,7 +3,7 @@
  * Centralized error handling middleware
  */
 
-const { logger } = require('../config/db');
+const logger = require('./logger');
 
 /**
  * Error Response Class
