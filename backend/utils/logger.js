@@ -39,6 +39,9 @@ const fileFormat = combine(
   json()
 );
 
+// Cache package.json version
+const packageJson = require('../package.json');
+
 // Create logger
 const logger = winston.createLogger({
   level: process.env.LOG_LEVEL || 'info',
@@ -48,7 +51,7 @@ const logger = winston.createLogger({
   ),
   defaultMeta: {
     service: 'mzb-trainer-api',
-    version: require('../package.json').version
+    version: packageJson.version
   },
   transports: [
     // Console transport
@@ -97,8 +100,8 @@ logger.exceptions.handle(
 // Handle unhandled promise rejections
 process.on('unhandledRejection', (reason, promise) => {
   logger.error('Unhandled Rejection at:', {
-    promise: promise,
-    reason: reason,
+    promise: promise.toString(),
+    reason: reason?.message || String(reason),
     stack: reason?.stack
   });
 });
@@ -110,8 +113,13 @@ process.on('uncaughtException', (error) => {
     stack: error.stack
   });
   
-  // Exit process after logging
-  process.exit(1);
+  // Exit process after logging (with graceful shutdown in production)
+  if (process.env.NODE_ENV === 'production') {
+    // Give time for logging to complete
+    setTimeout(() => process.exit(1), 1000);
+  } else {
+    process.exit(1);
+  }
 });
 
 // Stream for morgan
