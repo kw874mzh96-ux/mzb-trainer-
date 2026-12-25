@@ -4,7 +4,6 @@
  */
 
 require('dotenv').config();
-const bcrypt = require('bcryptjs');
 const { connectDB, disconnectDB, logger } = require('../config/db');
 const { User, ROLES } = require('../models/User');
 const { Question, CHAPTERS, DIFFICULTY } = require('../models/Question');
@@ -12,12 +11,22 @@ const { Session, MODES, STATUS } = require('../models/Session');
 const { Progress } = require('../models/Progress');
 const { TK_TITLES, TK_TO_CHAPTER } = require('./tkTitles');
 
+// Demo passwords come from the environment only and are never stored in the repository.
+// Checked when seeding starts, so --only-clear works without them.
+const seedPassword = (name) => () => {
+  const value = process.env[name];
+  if (!value || value.length < 12) {
+    throw new Error(`${name} is missing or shorter than 12 characters (see .env.example)`);
+  }
+  return value;
+};
+
 // Demo Users
 const demoUsers = [
   {
     username: 'admin',
     email: 'admin@mzb-trainer.de',
-    password: 'Admin123!',
+    password: seedPassword('SEED_ADMIN_PASSWORD'),
     firstName: 'Admin',
     lastName: 'User',
     role: ROLES.ADMIN,
@@ -27,7 +36,7 @@ const demoUsers = [
   {
     username: 'demo',
     email: 'demo@mzb-trainer.de',
-    password: 'Demo123!',
+    password: seedPassword('SEED_DEMO_PASSWORD'),
     firstName: 'Demo',
     lastName: 'User',
     role: ROLES.USER,
@@ -45,7 +54,7 @@ const demoUsers = [
   {
     username: 'student',
     email: 'student@mzb-trainer.de',
-    password: 'Student123!',
+    password: seedPassword('SEED_STUDENT_PASSWORD'),
     firstName: 'Medizin',
     lastName: 'Student',
     role: ROLES.USER,
@@ -149,14 +158,6 @@ const sampleQuestions = [
 ];
 
 /**
- * Hash password
- */
-async function hashPassword(password) {
-  const salt = await bcrypt.genSalt(12);
-  return await bcrypt.hash(password, salt);
-}
-
-/**
  * Seed users
  */
 async function seedUsers() {
@@ -168,13 +169,12 @@ async function seedUsers() {
     return existingUsers;
   }
   
+  demoUsers.forEach((u) => u.password()); // fail before anything is written
+
   const users = [];
   for (const userData of demoUsers) {
-    const hashedPassword = await hashPassword(userData.password);
-    const user = new User({
-      ...userData,
-      password: hashedPassword
-    });
+    // Plain value on purpose: the pre-save hook in models/User.js hashes it.
+    const user = new User({ ...userData, password: userData.password() });
     await user.save();
     users.push(user);
     logger.info(`Created user: ${user.username} (${user.email})`);
@@ -346,9 +346,9 @@ async function seedDatabase() {
     console.log(`📈 Progress entries: ${progressCount}`);
     
     console.log('\n🔑 Demo Accounts:');
-    console.log('- Admin: admin@mzb-trainer.de / Admin123!');
-    console.log('- Demo: demo@mzb-trainer.de / Demo123!');
-    console.log('- Student: student@mzb-trainer.de / Student123!');
+    console.log('- Admin: admin@mzb-trainer.de (SEED_ADMIN_PASSWORD)');
+    console.log('- Demo: demo@mzb-trainer.de (SEED_DEMO_PASSWORD)');
+    console.log('- Student: student@mzb-trainer.de (SEED_STUDENT_PASSWORD)');
     
   } catch (error) {
     logger.error(`Seeding failed: ${error.message}`);
